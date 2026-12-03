@@ -326,7 +326,12 @@ export const AdminDashboard: React.FC = () => {
     } catch (err) {
       setBanner({
         kind: "error",
-        text: err instanceof Error ? err.message : "Excel preview failed.",
+        text:
+          err instanceof TypeError
+            ? "The inventory API disconnected during workbook validation. Check that indusqr-api is healthy in Render before retrying."
+            : err instanceof Error
+              ? err.message
+              : "Excel preview failed.",
       });
     } finally {
       setExcelBusy(false);
@@ -353,7 +358,12 @@ export const AdminDashboard: React.FC = () => {
     } catch (err) {
       setBanner({
         kind: "error",
-        text: err instanceof Error ? err.message : "Excel commit failed.",
+        text:
+          err instanceof TypeError
+            ? "The inventory API disconnected while applying this import. Check Render and preview the workbook again before retrying."
+            : err instanceof Error
+              ? err.message
+              : "Excel commit failed.",
       });
     } finally {
       setExcelBusy(false);

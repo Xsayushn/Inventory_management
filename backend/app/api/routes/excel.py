@@ -29,7 +29,7 @@ router = APIRouter(prefix="/excel", tags=["Excel Integration"])
 
 
 @router.post("/import/preview", response_model=ExcelImportPreviewResponse)
-async def preview_excel_upload(
+def preview_excel_upload(
     file: UploadFile = File(...),
     import_mode: ExcelImportMode = Form(default="upsert_merge"),
     _admin: User = Depends(require_roles("admin")),
@@ -43,7 +43,9 @@ async def preview_excel_upload(
             detail="Unsupported file extension. Please upload an .xlsx Excel file.",
         )
 
-    content = await file.read()
+    # Keep the OpenPyXL/Pandas parsing work in FastAPI's sync worker pool so it
+    # cannot block the event loop and make Render's /api/health check time out.
+    content = file.file.read()
     if not content:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
