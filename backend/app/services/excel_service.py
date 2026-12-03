@@ -121,7 +121,7 @@ def _derive_indus_component_code(
 def _detect_and_parse_rows(
     file_bytes: bytes,
     *,
-    max_sheets: int = 30,
+    max_sheets: int = 300,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Parse either Standard Flat Excel tables or Indus Tool Room multi-sheet workbooks."""
     try:
@@ -271,12 +271,12 @@ def _detect_and_parse_rows(
         if len(rows_iter) < 2:
             continue
         header_row = [str(col).strip() if col is not None else "" for col in rows_iter[0]]
-        df = pd.DataFrame(rows_iter[1:], columns=header_row)
-        if df.empty:
-            continue
+        data_rows = rows_iter[1:]
+        width = max(len(header_row), max((len(row) for row in data_rows), default=0))
+        header_row.extend(f"__extra_column_{idx}" for idx in range(len(header_row), width))
 
         normalized_cols: dict[str, str] = {}
-        for col in df.columns:
+        for col in header_row:
             col_key = str(col).strip().lower()
             for target_field, aliases in STANDARD_COLUMN_ALIASES.items():
                 if col_key in aliases and target_field not in normalized_cols:
@@ -285,6 +285,9 @@ def _detect_and_parse_rows(
 
         if "component_code" not in normalized_cols and "name" not in normalized_cols:
             continue
+
+        padded_rows = [row + (None,) * (width - len(row)) for row in data_rows]
+        df = pd.DataFrame(padded_rows, columns=header_row)
 
         for row_idx, row_series in df.iterrows():
             raw_code = (
