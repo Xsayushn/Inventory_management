@@ -1,0 +1,17 @@
+{
+  "name": "IndusQR Inventory & Delivery System",
+  "short_name": "IndusQR",
+  "description": "Offline-capable QR Component Inventory, Dispatch & Delivery Tracking PWA",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
