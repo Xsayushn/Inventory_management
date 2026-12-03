@@ -7,13 +7,13 @@ Enterprise Progressive Web App (PWA) for digitising industrial component request
 ## Key Capabilities
 
 - **Three Strict RBAC Roles (`client`, `worker`, `admin`)**:
-  - **Client**: Register/login, browse component catalogue & real-time stock, submit component requests (`PENDING`), track request/order/dispatch/delivery status in real time, scan QR codes (online or offline), confirm receipt (`COMPLETED`), view transaction history.
-  - **Worker**: Review incoming requests with stock warnings, approve or reject requests (atomic reservation preventing over-allocation), generate unique ES256-signed QR codes per order (PNG/SVG download & printable slip), scan QR to dispatch (`DISPATCHED`), record delivery confirmations, view stock & low-stock alerts.
+  - **Client**: Register/login, browse component catalogue & real-time stock, submit component requests (`PENDING`), track request/order status in real time, scan the worker's QR code (online or offline) at handover, confirm receipt (`COMPLETED`), view transaction history.
+  - **Worker**: Review incoming requests with stock warnings, approve or reject requests (atomic reservation preventing over-allocation), generate and display unique ES256-signed QR codes per order (PNG/SVG download & printable slip), view stock & low-stock alerts. Workers do not scan QR codes.
   - **Administrator**: KPI analytics dashboard & category distribution, add/edit/delete components, configure minimum stock thresholds, manual stock adjustments with mandatory audit reason, Excel import (Validated Preview -> Duplicate/Invalid flagging -> Confirm) and Excel export (inventory & transaction history), user account activation/deactivation, multi-filter order monitoring, stock ledger, immutable audit logs, and offline sync logs.
 - **Offline-First PWA & Cryptographic QR Verification**:
   - QR tokens use **ECDSA P-256 (`ES256`) JWS signatures** bound to unique `token_uuid`, `nonce`, `order_id`, `component_code`, and `approved_quantity`.
   - Browser caches public ECDSA JWK, active orders, and component catalogue in **IndexedDB** (`idb`) and verifies scanned QR tokens locally via the **WebCrypto API** (`crypto.subtle.verify`) cross-checked against cached IndexedDB order records.
-  - Offline dispatches and delivery confirmations queue in IndexedDB with unique `client_transaction_uuid` IDs, display a persistent pending-sync badge, and synchronize idempotently via `POST /api/sync/events` when connectivity returns.
+  - Offline client handover confirmations queue in IndexedDB with unique `client_transaction_uuid` IDs, display a pending-sync status, and synchronize idempotently via `POST /api/sync/events` when connectivity returns. Inventory is deducted exactly once when the server applies the confirmation.
 - **13-Table PostgreSQL Schema + Alembic Migrations**:
   `roles`, `users`, `components`, `inventory`, `component_requests`, `orders`, `qr_tokens`, `dispatch_records`, `delivery_confirmations`, `inventory_transactions`, `offline_sync_logs`, `audit_logs`, `notifications`.
 

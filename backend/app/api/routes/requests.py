@@ -23,6 +23,7 @@ from app.schemas.order import (
 from app.services.audit_service import create_notification, record_audit_log
 from app.services.order_service import (
     approve_request_and_issue_qr,
+    get_returnable_quantity,
     order_to_out,
     reject_request,
     request_to_out,
@@ -47,12 +48,54 @@ def create_component_request(
             detail="Requested component not found or inactive.",
         )
 
+    return_order: Order | None = None
+    if payload.request_type == "RETURN":
+        if current_user.role.name != "client":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only clients can submit component return requests.",
+            )
+        if payload.return_of_order_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="A return request must reference the completed order being returned.",
+            )
+        return_order = db.scalar(
+            select(Order)
+            .where(Order.id == payload.return_of_order_id)
+            .with_for_update(of=Order)
+        )
+        if (
+            return_order is None
+            or return_order.client_id != current_user.id
+            or return_order.component_id != comp.id
+            or return_order.order_status != "COMPLETED"
+            or return_order.request.request_type != "ISSUE"
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Choose one of your completed component issue orders to return.",
+            )
+        remaining_returnable = get_returnable_quantity(db, return_order)
+        if payload.requested_quantity > remaining_returnable:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Only {remaining_returnable} units remain available to return.",
+            )
+    elif payload.return_of_order_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Only return requests can reference a completed order.",
+        )
+
     now = utcnow()
     short_hex = uuid.uuid4().hex[:6].upper()
     req = ComponentRequest(
         request_number=f"REQ-{now.strftime('%Y%m%d')}-{short_hex}",
         client_id=current_user.id,
         component_id=comp.id,
+        request_type=payload.request_type,
+        return_of_order_id=return_order.id if return_order is not None else None,
         requested_quantity=payload.requested_quantity,
         purpose=payload.purpose.strip(),
         project_name=payload.project_name.strip() if payload.project_name else None,
@@ -62,15 +105,24 @@ def create_component_request(
     db.add(req)
     db.flush()
 
+    action_noun = "return request" if payload.request_type == "RETURN" else "request"
     for target_role in ("worker", "admin"):
         create_notification(
             db,
             target_role=target_role,
-            notification_type="NEW_REQUEST",
-            title=f"New Request: {req.request_number}",
+            notification_type=(
+                "NEW_RETURN_REQUEST" if payload.request_type == "RETURN" else "NEW_REQUEST"
+            ),
+            title=f"New {action_noun.title()}: {req.request_number}",
             message=(
-                f"{current_user.full_name} requested {req.requested_quantity} "
-                f"{comp.unit_of_measurement} of {comp.name} ({comp.component_code})."
+                f"{current_user.full_name} submitted a {action_noun} for "
+                f"{req.requested_quantity} {comp.unit_of_measurement} of "
+                f"{comp.name} ({comp.component_code})."
+                + (
+                    f" Original order: {return_order.order_number}."
+                    if return_order is not None
+                    else ""
+                )
             ),
             related_entity_type="request",
             related_entity_id=req.id,
@@ -87,6 +139,8 @@ def create_component_request(
             "request_number": req.request_number,
             "component_code": comp.component_code,
             "requested_quantity": req.requested_quantity,
+            "request_type": req.request_type,
+            "return_of_order_id": req.return_of_order_id,
         },
         ip_address=get_client_ip(request),
     )

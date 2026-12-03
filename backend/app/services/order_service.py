@@ -104,6 +104,13 @@ def order_to_out(order: Order) -> OrderOut:
         order_number=order.order_number,
         request_id=order.request_id,
         request_number=order.request.request_number,
+        request_type=order.request.request_type,
+        return_of_order_id=order.request.return_of_order_id,
+        return_of_order_number=(
+            order.request.return_of_order.order_number
+            if order.request.return_of_order is not None
+            else None
+        ),
         client_id=order.client_id,
         client_name=order.client.full_name,
         worker_id=order.worker_id,
@@ -143,6 +150,11 @@ def request_to_out(req: ComponentRequest) -> ComponentRequestOut:
         client_name=req.client.full_name,
         client_department=req.client.department,
         component_id=req.component_id,
+        request_type=req.request_type,
+        return_of_order_id=req.return_of_order_id,
+        return_of_order_number=(
+            req.return_of_order.order_number if req.return_of_order is not None else None
+        ),
         component_code=req.component.component_code,
         component_name=req.component.name,
         unit_of_measurement=req.component.unit_of_measurement,
@@ -164,6 +176,48 @@ def request_to_out(req: ComponentRequest) -> ComponentRequestOut:
         dispatch_status=linked_order.dispatch_status if linked_order is not None else None,
         confirmation_status=linked_order.confirmation_status if linked_order is not None else None,
     )
+
+
+def get_returnable_quantity(
+    db: Session,
+    original_order: Order,
+    *,
+    exclude_request_id: int | None = None,
+) -> int:
+    """Return remaining delivered units not already requested or returned."""
+    if (
+        original_order.order_status != "COMPLETED"
+        or original_order.request.request_type != "ISSUE"
+        or original_order.delivery_confirmation is None
+    ):
+        return 0
+
+    delivered_quantity = original_order.delivery_confirmation.confirmed_quantity
+    return_requests = db.scalars(
+        select(ComponentRequest).where(
+            ComponentRequest.request_type == "RETURN",
+            ComponentRequest.return_of_order_id == original_order.id,
+            ComponentRequest.status.in_(("PENDING", "APPROVED")),
+        )
+    ).all()
+    already_accounted = 0
+    for return_request in return_requests:
+        if return_request.id == exclude_request_id:
+            continue
+        return_order = return_request.order
+        if return_order is not None and return_order.order_status == "CANCELLED":
+            continue
+        if (
+            return_order is not None
+            and return_order.order_status == "COMPLETED"
+            and return_order.delivery_confirmation is not None
+        ):
+            already_accounted += return_order.delivery_confirmation.confirmed_quantity
+        else:
+            already_accounted += (
+                return_request.approved_quantity or return_request.requested_quantity
+            )
+    return max(0, delivered_quantity - already_accounted)
 
 
 def approve_request_and_issue_qr(
@@ -213,7 +267,33 @@ def approve_request_and_issue_qr(
             detail="Requested component is inactive or missing inventory record.",
         )
 
-    if inventory.available_stock < approved_qty:
+    if req.request_type == "RETURN":
+        original_order = db.scalar(
+            select(Order)
+            .where(Order.id == req.return_of_order_id)
+            .with_for_update(of=Order)
+        )
+        if (
+            original_order is None
+            or original_order.client_id != req.client_id
+            or original_order.component_id != req.component_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Return request is not linked to a matching order for this client.",
+            )
+        remaining_returnable = get_returnable_quantity(
+            db, original_order, exclude_request_id=req.id
+        )
+        if approved_qty > remaining_returnable:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Only {remaining_returnable} units remain returnable from "
+                    f"{original_order.order_number}."
+                ),
+            )
+    elif inventory.available_stock < approved_qty:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
@@ -246,21 +326,22 @@ def approve_request_and_issue_qr(
     db.add(order)
     db.flush()
 
-    apply_stock_movement(
-        db,
-        component=component,
-        inventory=inventory,
-        actor=worker,
-        transaction_type="RESERVE",
-        available_delta=-approved_qty,
-        reserved_delta=approved_qty,
-        order_id=order.id,
-        reference_id=order.order_number,
-        reason=(
-            f"Reserved {approved_qty} {component.unit_of_measurement} for approved request "
-            f"{req.request_number} -> {order.order_number}"
-        ),
-    )
+    if req.request_type == "ISSUE":
+        apply_stock_movement(
+            db,
+            component=component,
+            inventory=inventory,
+            actor=worker,
+            transaction_type="RESERVE",
+            available_delta=-approved_qty,
+            reserved_delta=approved_qty,
+            order_id=order.id,
+            reference_id=order.order_number,
+            reason=(
+                f"Reserved {approved_qty} {component.unit_of_measurement} for approved request "
+                f"{req.request_number} -> {order.order_number}"
+            ),
+        )
 
     settings = get_settings()
     token_uuid = str(uuid.uuid4())
@@ -300,8 +381,9 @@ def approve_request_and_issue_qr(
         notification_type="REQUEST_APPROVED",
         title=f"Request Approved: {order.order_number}",
         message=(
-            f"Your request {req.request_number} for {approved_qty} x {component.name} "
-            f"has been approved by {worker.full_name}. Ready for dispatch."
+            f"Your {req.request_type.lower()} request {req.request_number} for "
+            f"{approved_qty} x {component.name} has been approved by "
+            f"{worker.full_name}. QR ready for handover."
         ),
         related_entity_type="order",
         related_entity_id=order.id,
@@ -318,6 +400,7 @@ def approve_request_and_issue_qr(
             "order_number": order.order_number,
             "component_code": component.component_code,
             "approved_quantity": approved_qty,
+            "request_type": req.request_type,
             "token_uuid": token_uuid,
         },
         ip_address=ip_address,
@@ -498,11 +581,13 @@ def verify_qr_for_user(
             order=None,
         )
 
-    can_dispatch = role in ("worker", "admin") and order.order_status == "APPROVED"
+    can_dispatch = False
     can_confirm = (
-        (role == "client" and order.client_id == current_user.id)
-        or role in ("worker", "admin")
-    ) and (order.order_status == "DISPATCHED" and order.delivery_confirmation is None)
+        role == "client"
+        and order.client_id == current_user.id
+        and order.order_status in ("APPROVED", "DISPATCHED")
+        and order.delivery_confirmation is None
+    )
 
     return QRVerifyResponse(
         valid=True,
@@ -545,6 +630,11 @@ def dispatch_order_tx(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Order {order_id} not found.",
+        )
+    if order.request.request_type == "RETURN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Return orders must be confirmed by the client at handover.",
         )
 
     qr_row, qr_order, _ = _validate_qr_against_database(
@@ -702,20 +792,20 @@ def confirm_delivery_tx(
         )
 
     role = actor.role.name
-    if role == "client" and order.client_id != actor.id:
+    if role != "client" or order.client_id != actor.id:
         record_audit_log(
             db,
             actor=actor,
             action="PERMISSION_DENIED",
             entity_type="order",
             entity_id=order.id,
-            reason="Client attempted to confirm delivery belonging to another client.",
+            reason="Only the client assigned to the order may confirm receipt.",
             ip_address=ip_address,
         )
         db.flush()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: you cannot confirm delivery for another client's order.",
+            detail="Only the client assigned to this order may confirm receipt.",
         )
 
     if order.delivery_confirmation is not None or order.order_status == "COMPLETED":
@@ -727,16 +817,21 @@ def confirm_delivery_tx(
             ),
         )
 
-    if order.order_status != "DISPATCHED":
+    request_type = order.request.request_type
+    if order.order_status not in ("APPROVED", "DISPATCHED"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
                 f"Cannot confirm delivery while order {order.order_number} has status "
-                f"'{order.order_status}' (must be DISPATCHED first)."
+                f"'{order.order_status}'. The order must be approved and awaiting handover."
             ),
         )
 
-    max_qty = order.dispatched_quantity or order.approved_quantity
+    max_qty = (
+        order.approved_quantity
+        if order.order_status == "APPROVED"
+        else order.dispatched_quantity or order.approved_quantity
+    )
     confirmed_qty = payload.confirmed_quantity or max_qty
     if confirmed_qty <= 0 or confirmed_qty > max_qty:
         raise HTTPException(
@@ -745,6 +840,115 @@ def confirm_delivery_tx(
         )
 
     event_ts = payload.client_timestamp or utcnow()
+    if order.order_status == "APPROVED":
+        component = db.scalar(select(Component).where(Component.id == order.component_id))
+        inventory = db.scalar(
+            select(Inventory)
+            .where(Inventory.component_id == order.component_id)
+            .with_for_update(of=Inventory)
+        )
+        if component is None or inventory is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Inventory not found for this order.",
+            )
+
+        if request_type == "RETURN":
+            original_order = db.scalar(
+                select(Order)
+                .where(Order.id == order.request.return_of_order_id)
+                .with_for_update(of=Order)
+            )
+            if original_order is None or original_order.client_id != order.client_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The original order for this return is no longer available.",
+                )
+            returnable_qty = get_returnable_quantity(
+                db, original_order, exclude_request_id=order.request_id
+            )
+            if confirmed_qty > returnable_qty:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Only {returnable_qty} units remain returnable from "
+                        f"{original_order.order_number}."
+                    ),
+                )
+            apply_stock_movement(
+                db,
+                component=component,
+                inventory=inventory,
+                actor=actor,
+                transaction_type="RETURN_RECEIPT",
+                available_delta=confirmed_qty,
+                reserved_delta=0,
+                order_id=order.id,
+                reference_id=order.order_number,
+                reason=(
+                    f"Client returned {confirmed_qty} {component.unit_of_measurement} "
+                    f"against {original_order.order_number}"
+                    + (" (synced from offline device)" if synced_from_offline else "")
+                ),
+            )
+        else:
+            apply_stock_movement(
+                db,
+                component=component,
+                inventory=inventory,
+                actor=actor,
+                transaction_type="DISPATCH_DEDUCTION",
+                available_delta=order.approved_quantity - confirmed_qty,
+                reserved_delta=-order.approved_quantity,
+                order_id=order.id,
+                reference_id=order.order_number,
+                reason=(
+                    f"Client confirmed receipt of {confirmed_qty}/{order.approved_quantity} "
+                    f"{component.unit_of_measurement} for {order.order_number}"
+                    + (" (synced from offline device)" if synced_from_offline else "")
+                ),
+            )
+        db.add(
+            DispatchRecord(
+                order_id=order.id,
+                qr_token_id=qr_row.id,
+                worker_id=order.worker_id,
+                dispatched_quantity=confirmed_qty,
+                dispatch_status=(
+                    "DISPATCHED"
+                    if confirmed_qty == order.approved_quantity
+                    else "PARTIAL_DISPATCHED"
+                ),
+                notes=payload.notes,
+                device_id=payload.device_id,
+                device_transaction_id=payload.device_transaction_id,
+                synced_from_offline=synced_from_offline,
+                dispatched_at=event_ts,
+                recorded_at=utcnow(),
+            )
+        )
+        order.dispatched_quantity = confirmed_qty
+        order.dispatch_status = (
+            "DISPATCHED"
+            if confirmed_qty == order.approved_quantity
+            else "PARTIAL_DISPATCHED"
+        )
+        order.dispatched_at = event_ts
+        qr_row.dispatch_scanned_at = event_ts
+    elif request_type == "RETURN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Return handovers must be confirmed directly by the client scan.",
+        )
+    elif order.dispatch_record is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This older dispatched order has no dispatch record; "
+                "ask an administrator to review it."
+            ),
+        )
+
     dc = DeliveryConfirmation(
         order_id=order.id,
         qr_token_id=qr_row.id,
@@ -765,14 +969,19 @@ def confirm_delivery_tx(
     order.confirmation_status = "CONFIRMED"
     order.completed_at = event_ts
     qr_row.delivery_scanned_at = event_ts
+    qr_row.is_active = False
+    qr_row.is_revoked = True
+    qr_row.revoked_at = utcnow()
 
+    event_is_return = request_type == "RETURN"
     create_notification(
         db,
         user_id=order.worker_id,
-        notification_type="DELIVERY_COMPLETED",
-        title=f"Delivery Completed: {order.order_number}",
+        notification_type="RETURN_COMPLETED" if event_is_return else "DELIVERY_COMPLETED",
+        title=f"{'Return' if event_is_return else 'Delivery'} Completed: {order.order_number}",
         message=(
-            f"{confirmed_qty} x {order.component.name} delivery confirmed by "
+            f"{confirmed_qty} x {order.component.name} "
+            f"{'return received' if event_is_return else 'delivery confirmed'} by "
             f"{actor.full_name} ({order.order_number})."
         ),
         related_entity_type="order",
@@ -781,12 +990,14 @@ def confirm_delivery_tx(
     record_audit_log(
         db,
         actor=actor,
-        action="DELIVERY_CONFIRM",
+        action="RETURN_CONFIRM" if event_is_return else "DELIVERY_CONFIRM",
         entity_type="order",
         entity_id=order.id,
-        reason=payload.notes or f"Confirmed delivery receipt of quantity {confirmed_qty}",
+        reason=payload.notes
+        or f"Confirmed {'return' if event_is_return else 'receipt'} quantity {confirmed_qty}",
         details={
             "order_number": order.order_number,
+            "request_type": request_type,
             "confirmed_quantity": confirmed_qty,
             "device_transaction_id": payload.device_transaction_id,
             "synced_from_offline": synced_from_offline,
@@ -794,9 +1005,12 @@ def confirm_delivery_tx(
         ip_address=ip_address,
     )
     realtime_manager.publish_from_sync(
-        event_type="DELIVERY_CONFIRMED",
-        title="Delivery Completed",
-        message=f"{order.order_number} confirmed completed ({confirmed_qty} units)",
+        event_type="RETURN_CONFIRMED" if event_is_return else "DELIVERY_CONFIRMED",
+        title="Return Completed" if event_is_return else "Delivery Completed",
+        message=(
+            f"{order.order_number} completed ({confirmed_qty} "
+            f"{'returned' if event_is_return else 'received'} units)"
+        ),
         entity_type="order",
         entity_id=order.id,
     )
@@ -812,7 +1026,7 @@ def cancel_order_tx(
     payload: OrderCancelPayload,
     ip_address: str | None = None,
 ) -> Order:
-    """Cancel an approved order or record an authorized return, restoring stock safely."""
+    """Cancel an approved order; completed handovers use a linked return request."""
     if actor.role.name not in ("worker", "admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -842,34 +1056,33 @@ def cancel_order_tx(
 
     now = utcnow()
     if order.order_status == "APPROVED":
-        apply_stock_movement(
-            db,
-            component=component,
-            inventory=inventory,
-            actor=actor,
-            transaction_type="RESERVE_RELEASE",
-            available_delta=order.approved_quantity,
-            reserved_delta=-order.approved_quantity,
-            order_id=order.id,
-            reference_id=order.order_number,
-            reason=f"Authorized cancellation of {order.order_number}: {payload.reason}",
-        )
+        if order.request.request_type == "ISSUE":
+            apply_stock_movement(
+                db,
+                component=component,
+                inventory=inventory,
+                actor=actor,
+                transaction_type="RESERVE_RELEASE",
+                available_delta=order.approved_quantity,
+                reserved_delta=-order.approved_quantity,
+                order_id=order.id,
+                reference_id=order.order_number,
+                reason=f"Authorized cancellation of {order.order_number}: {payload.reason}",
+            )
         order.dispatch_status = "CANCELLED"
-    else:
-        return_qty = order.dispatched_quantity or order.approved_quantity
-        apply_stock_movement(
-            db,
-            component=component,
-            inventory=inventory,
-            actor=actor,
-            transaction_type="RETURN_RESTORE",
-            available_delta=return_qty,
-            reserved_delta=0,
-            order_id=order.id,
-            reference_id=order.order_number,
-            reason=f"Authorized stock return for {order.order_number}: {payload.reason}",
+    elif order.request.request_type == "RETURN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Return orders must be completed by scanning the client's confirmation QR.",
         )
-        order.confirmation_status = "RETURNED"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Only an approved order can be cancelled here. To return delivered stock, "
+                "the client must submit a linked return request and confirm it by QR scan."
+            ),
+        )
 
     order.order_status = "CANCELLED"
     order.cancelled_at = now
@@ -978,6 +1191,14 @@ def _process_single_sync_event(
             target_order_id = order.id
 
             if ev.event_type == "DISPATCH":
+                if actor.role.name != "admin":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=(
+                            "Worker-side offline dispatch is disabled; "
+                            "the client confirms handover."
+                        ),
+                    )
                 updated_order = dispatch_order_tx(
                     db,
                     order_id=order.id,

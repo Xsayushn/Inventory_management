@@ -216,6 +216,8 @@ export const requestsApi = {
   create: (payload: {
     component_id: number;
     requested_quantity: number;
+    request_type?: "ISSUE" | "RETURN";
+    return_of_order_id?: number;
     purpose: string;
     project_name?: string;
     remarks?: string;

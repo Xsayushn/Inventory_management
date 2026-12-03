@@ -19,7 +19,7 @@ from app.models import (
 
 ROLE_DEFINITIONS: list[tuple[str, str]] = [
     ("client", "Requests components from inventory and scans QR codes to confirm receipt."),
-    ("worker", "Approves requests, generates signed QR codes, and dispatches components."),
+    ("worker", "Reviews client requests, reserves stock, and displays signed handover QR codes."),
     ("admin", "Full administrative control over stock, Excel imports/exports, users, and audits."),
 ]
 

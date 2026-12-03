@@ -6,24 +6,25 @@ import {
   Package,
   Plus,
   QrCode,
+  RotateCcw,
   Search,
   Send,
   X,
 } from "lucide-react";
 import { Layout, type NavItem } from "../components/Layout";
-import { QrCodeDisplayModal } from "../components/QrCodeDisplayModal";
 import { QrScannerPanel } from "../components/QrScannerPanel";
 import { StatusBadge } from "../components/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { requestsApi } from "../lib/api";
 import { submitOrderScanAction } from "../lib/syncEngine";
-import type { ComponentOut, OrderOut } from "../types";
+import type { ComponentOut } from "../types";
 
 export const ClientDashboard: React.FC = () => {
   const {
     user,
     isOnline,
     forceOfflineMode,
+    pendingEvents,
     cachedComponents,
     cachedOrders,
     cachedRequests,
@@ -44,8 +45,11 @@ export const ClientDashboard: React.FC = () => {
   const [submittingReq, setSubmittingReq] = useState(false);
   const [reqError, setReqError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
-
-  const [qrPreviewOrder, setQrPreviewOrder] = useState<OrderOut | null>(null);
+  const [returnTarget, setReturnTarget] = useState<(typeof cachedOrders)[number] | null>(null);
+  const [returnQty, setReturnQty] = useState(1);
+  const [returnNotes, setReturnNotes] = useState("");
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [submittingReturn, setSubmittingReturn] = useState(false);
 
   const categories = useMemo(
     () => ["ALL", ...Array.from(new Set(cachedComponents.map((c) => c.category))).sort()],
@@ -76,14 +80,63 @@ export const ClientDashboard: React.FC = () => {
     });
   }, [cachedRequests, requestStatusFilter]);
 
-  const stats = useMemo(() => {
-    return {
+  const returnableQuantities = useMemo(() => {
+    const quantities = new Map<number, number>();
+    for (const order of cachedOrders) {
+      if (
+        order.request_type !== "ISSUE" ||
+        order.order_status !== "COMPLETED" ||
+        !order.delivery_confirmation
+      ) {
+        continue;
+      }
+
+      const alreadyRequestedOrReturned = cachedRequests
+        .filter(
+          (request) =>
+            request.request_type === "RETURN" &&
+            request.return_of_order_id === order.id &&
+            (request.status === "PENDING" || request.status === "APPROVED")
+        )
+        .reduce((total, request) => {
+          const returnOrder = cachedOrders.find((candidate) => candidate.id === request.order_id);
+          if (returnOrder?.order_status === "CANCELLED") return total;
+          if (returnOrder?.order_status === "COMPLETED" && returnOrder.delivery_confirmation) {
+            return total + returnOrder.delivery_confirmation.confirmed_quantity;
+          }
+          return total + (request.approved_quantity ?? request.requested_quantity);
+        }, 0);
+
+      quantities.set(
+        order.id,
+        Math.max(0, order.delivery_confirmation.confirmed_quantity - alreadyRequestedOrReturned)
+      );
+    }
+    return quantities;
+  }, [cachedOrders, cachedRequests]);
+
+  const pendingReceiptOrderIds = useMemo(
+    () =>
+      new Set(
+        pendingEvents
+          .filter((event) => event.event_type === "DELIVERY_CONFIRM" && event.user_id === user?.id)
+          .map((event) => event.order_id)
+      ),
+    [pendingEvents, user?.id]
+  );
+  const stats = useMemo(
+    () => ({
       pending: cachedRequests.filter((r) => r.status === "PENDING").length,
-      approved: cachedOrders.filter((o) => o.order_status === "APPROVED").length,
-      dispatched: cachedOrders.filter((o) => o.order_status === "DISPATCHED").length,
+      readyForScan: cachedOrders.filter(
+        (o) =>
+          (o.order_status === "APPROVED" || o.order_status === "DISPATCHED") &&
+          !pendingReceiptOrderIds.has(o.id)
+      ).length,
+      offlineReceived: pendingReceiptOrderIds.size,
       completed: cachedOrders.filter((o) => o.order_status === "COMPLETED").length,
-    };
-  }, [cachedRequests, cachedOrders]);
+    }),
+    [cachedRequests, cachedOrders, pendingReceiptOrderIds]
+  );
 
   const navItems: NavItem[] = [
     { id: "catalogue", label: "Component Catalogue", icon: <Package className="w-4 h-4" /> },
@@ -91,13 +144,13 @@ export const ClientDashboard: React.FC = () => {
       id: "requests",
       label: "My Requests & Tracking",
       icon: <ClipboardList className="w-4 h-4" />,
-      badgeCount: stats.pending + stats.dispatched,
+      badgeCount: stats.pending + stats.readyForScan + stats.offlineReceived,
     },
     {
       id: "scan",
       label: "Scan QR & Confirm Receipt",
       icon: <QrCode className="w-4 h-4" />,
-      badgeCount: stats.dispatched,
+      badgeCount: stats.readyForScan,
     },
     { id: "history", label: "Delivery History", icon: <History className="w-4 h-4" /> },
   ];
@@ -134,6 +187,43 @@ export const ClientDashboard: React.FC = () => {
     }
   };
 
+  const handleSubmitReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnTarget) return;
+    if (!isOnline || forceOfflineMode) {
+      setReturnError("Submitting a return request requires online connectivity.");
+      return;
+    }
+    const remaining = returnableQuantities.get(returnTarget.id) ?? 0;
+    if (returnQty > remaining) {
+      setReturnError(`Only ${remaining} units remain available to return.`);
+      return;
+    }
+
+    setSubmittingReturn(true);
+    setReturnError(null);
+    try {
+      const created = await requestsApi.create({
+        component_id: returnTarget.component_id,
+        request_type: "RETURN",
+        return_of_order_id: returnTarget.id,
+        requested_quantity: returnQty,
+        purpose: `Return against ${returnTarget.order_number}`,
+        remarks: returnNotes || undefined,
+      });
+      setBanner(`Return request ${created.request_number} submitted for worker approval.`);
+      setReturnTarget(null);
+      setReturnQty(1);
+      setReturnNotes("");
+      await refreshData();
+      setActiveTab("requests");
+    } catch (err) {
+      setReturnError(err instanceof Error ? err.message : "Unable to submit return request.");
+    } finally {
+      setSubmittingReturn(false);
+    }
+  };
+
   if (!user) return null;
 
   return (
@@ -146,19 +236,19 @@ export const ClientDashboard: React.FC = () => {
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Pending Requests</span>
+          <span className="text-xs font-medium text-slate-500">Waiting for Worker</span>
           <div className="mt-1 text-2xl font-bold text-amber-600">{stats.pending}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Approved (Ready)</span>
-          <div className="mt-1 text-2xl font-bold text-sky-600">{stats.approved}</div>
+          <span className="text-xs font-medium text-slate-500">Ready for Client Scan</span>
+          <div className="mt-1 text-2xl font-bold text-sky-600">{stats.readyForScan}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Awaiting Receipt Scan</span>
-          <div className="mt-1 text-2xl font-bold text-indigo-600">{stats.dispatched}</div>
+          <span className="text-xs font-medium text-slate-500">Offline Confirmations · Pending Sync</span>
+          <div className="mt-1 text-2xl font-bold text-indigo-600">{stats.offlineReceived}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-medium text-slate-500">Completed Deliveries</span>
+          <span className="text-xs font-medium text-slate-500">Completed Handovers</span>
           <div className="mt-1 text-2xl font-bold text-emerald-600">{stats.completed}</div>
         </div>
       </div>
@@ -311,7 +401,7 @@ export const ClientDashboard: React.FC = () => {
                   <th className="py-3 px-4">Purpose / Project</th>
                   <th className="py-3 px-4">Request Status</th>
                   <th className="py-3 px-4">Order / Delivery Status</th>
-                  <th className="py-3 px-4 text-right">QR / Action</th>
+                  <th className="py-3 px-4 text-right">Next Step</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -323,12 +413,17 @@ export const ClientDashboard: React.FC = () => {
                   </tr>
                 ) : (
                   filteredRequests.map((r) => {
-                    const linkedOrder = cachedOrders.find((o) => o.id === r.order_id);
+                    const receiptPendingSync =
+                      r.order_id !== null && pendingReceiptOrderIds.has(r.order_id);
                     return (
                       <tr key={r.id} className="hover:bg-slate-50/80">
                         <td className="py-3 px-4">
                           <div className="font-mono text-xs font-semibold text-slate-900">
                             {r.request_number}
+                          </div>
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            {r.request_type === "RETURN" ? "RETURN" : "ISSUE"}
+                            {r.return_of_order_number && ` · for ${r.return_of_order_number}`}
                           </div>
                           {r.order_number && (
                             <div className="font-mono text-xs text-sky-700">{r.order_number}</div>
@@ -352,6 +447,7 @@ export const ClientDashboard: React.FC = () => {
                         <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
                           <div className="font-medium text-slate-800">{r.purpose}</div>
                           {r.project_name && <div>Project: {r.project_name}</div>}
+                          {r.remarks && <div className="mt-1 text-slate-500">Note: {r.remarks}</div>}
                           {r.rejection_reason && (
                             <div className="text-rose-700 mt-1">
                               Rejected: {r.rejection_reason}
@@ -362,7 +458,12 @@ export const ClientDashboard: React.FC = () => {
                           <StatusBadge status={r.status} />
                         </td>
                         <td className="py-3 px-4 space-y-1">
-                          {r.order_status ? (
+                          {receiptPendingSync ? (
+                            <StatusBadge
+                              status="PENDING_SYNC"
+                              label={r.request_type === "RETURN" ? "RETURNED · PENDING SYNC" : "RECEIVED · PENDING SYNC"}
+                            />
+                          ) : r.order_status ? (
                             <div className="flex flex-wrap gap-1">
                               <StatusBadge status={r.order_status} />
                               {r.confirmation_status === "CONFIRMED" && (
@@ -373,18 +474,20 @@ export const ClientDashboard: React.FC = () => {
                             <span className="text-xs text-slate-400">—</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right">
-                          {linkedOrder && linkedOrder.active_qr_token ? (
-                            <button
-                              type="button"
-                              onClick={() => setQrPreviewOrder(linkedOrder)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-300 text-slate-700 hover:bg-slate-100"
-                            >
-                              <QrCode className="w-3.5 h-3.5" /> View QR
-                            </button>
-                          ) : (
-                            <span className="text-xs text-slate-400">—</span>
-                          )}
+                        <td className="py-3 px-4 text-right text-xs text-slate-600">
+                          {receiptPendingSync
+                            ? "Saved on this device; will sync when online"
+                            : r.order_status === "APPROVED" || r.order_status === "DISPATCHED"
+                              ? r.request_type === "RETURN"
+                                ? "Scan worker QR to confirm return"
+                                : "Scan worker QR to confirm receipt"
+                            : r.order_status === "COMPLETED"
+                              ? r.request_type === "RETURN"
+                                ? "Returned"
+                                : "Received"
+                              : r.status === "PENDING"
+                                ? "Waiting for worker"
+                                : "—"}
                         </td>
                       </tr>
                     );
@@ -423,7 +526,7 @@ export const ClientDashboard: React.FC = () => {
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 border-b border-slate-200">
             <h3 className="text-sm font-semibold text-slate-900">
-              Complete Delivery &amp; Receipt Transaction History
+              Completed Delivery &amp; Return History
             </h3>
           </div>
           <div className="overflow-x-auto">
@@ -431,6 +534,7 @@ export const ClientDashboard: React.FC = () => {
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-4">Order</th>
+                  <th className="py-3 px-4">Type</th>
                   <th className="py-3 px-4">Component</th>
                   <th className="py-3 px-4">Worker</th>
                   <th className="py-3 px-4">Qty (Appr / Disp / Conf)</th>
@@ -442,7 +546,7 @@ export const ClientDashboard: React.FC = () => {
               <tbody className="divide-y divide-slate-200 text-xs">
                 {cachedOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-400">
+                    <td colSpan={8} className="py-10 text-center text-slate-400">
                       No order transactions yet.
                     </td>
                   </tr>
@@ -451,6 +555,16 @@ export const ClientDashboard: React.FC = () => {
                     <tr key={o.id} className="hover:bg-slate-50/80">
                       <td className="py-3 px-4 font-mono font-semibold text-slate-900">
                         {o.order_number}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-700">
+                          {o.request_type === "RETURN" ? "Return" : "Issue"}
+                        </div>
+                        {o.return_of_order_number && (
+                          <div className="font-mono text-[10px] text-slate-500">
+                            For {o.return_of_order_number}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{o.component_name}</div>
@@ -485,7 +599,23 @@ export const ClientDashboard: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        <StatusBadge status={o.order_status} />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge status={o.order_status} />
+                          {o.request_type === "ISSUE" &&
+                            (returnableQuantities.get(o.id) ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReturnTarget(o);
+                                  setReturnQty(1);
+                                  setReturnError(null);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-orange-200 px-2 py-1 text-[11px] font-medium text-orange-800 hover:bg-orange-50"
+                              >
+                                <RotateCcw className="h-3 w-3" /> Return ({returnableQuantities.get(o.id)})
+                              </button>
+                            )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -598,7 +728,70 @@ export const ClientDashboard: React.FC = () => {
         </div>
       )}
 
-      <QrCodeDisplayModal order={qrPreviewOrder} onClose={() => setQrPreviewOrder(null)} />
+      {returnTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+              <div>
+                <h3 className="font-semibold text-slate-900">Request a Component Return</h3>
+                <p className="mt-0.5 text-xs text-slate-500">Worker approval is required before handover.</p>
+              </div>
+              <button type="button" onClick={() => setReturnTarget(null)} className="text-slate-500 hover:text-slate-800">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSubmitReturn(e)} className="space-y-4 p-5">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div className="font-semibold text-slate-900">{returnTarget.component_name}</div>
+                <div className="mt-1 font-mono text-slate-500">
+                  {returnTarget.component_code} · Original order {returnTarget.order_number}
+                </div>
+                <div className="mt-1 text-slate-600">
+                  Available to return: {returnableQuantities.get(returnTarget.id) ?? 0} {returnTarget.unit_of_measurement}
+                </div>
+              </div>
+              {returnError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                  {returnError}
+                </div>
+              )}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Quantity to return ({returnTarget.unit_of_measurement})
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={returnableQuantities.get(returnTarget.id) ?? 0}
+                  value={returnQty}
+                  onChange={(e) => setReturnQty(Math.max(1, Number(e.target.value)))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Return note (optional)</label>
+                <textarea
+                  rows={2}
+                  value={returnNotes}
+                  onChange={(e) => setReturnNotes(e.target.value)}
+                  placeholder="Condition or reason for return"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={submittingReturn || !isOnline || forceOfflineMode || (returnableQuantities.get(returnTarget.id) ?? 0) < 1}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-orange-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
+              >
+                <RotateCcw className="h-4 w-4" />
+                {submittingReturn ? "Submitting Return..." : "Submit Return Request"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
     </Layout>
   );
 };

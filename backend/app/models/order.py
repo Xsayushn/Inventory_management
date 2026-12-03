@@ -26,6 +26,15 @@ class ComponentRequest(Base):
             "approved_quantity IS NULL OR approved_quantity > 0",
             name="ck_request_approved_qty_pos",
         ),
+        CheckConstraint(
+            "request_type IN ('ISSUE', 'RETURN')",
+            name="ck_request_type_valid",
+        ),
+        CheckConstraint(
+            "(request_type = 'RETURN' AND return_of_order_id IS NOT NULL) OR "
+            "(request_type = 'ISSUE' AND return_of_order_id IS NULL)",
+            name="ck_request_return_reference",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -37,6 +46,12 @@ class ComponentRequest(Base):
     )
     component_id: Mapped[int] = mapped_column(
         ForeignKey("components.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    request_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ISSUE", index=True
+    )
+    return_of_order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("orders.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     requested_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     approved_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -60,7 +75,15 @@ class ComponentRequest(Base):
     client: Mapped[User] = relationship("User", foreign_keys=[client_id], lazy="joined")
     reviewer: Mapped[User | None] = relationship("User", foreign_keys=[reviewed_by], lazy="joined")
     component: Mapped[Component] = relationship("Component", lazy="joined")
-    order: Mapped[Order | None] = relationship("Order", back_populates="request", uselist=False)
+    order: Mapped[Order | None] = relationship(
+        "Order",
+        back_populates="request",
+        foreign_keys="Order.request_id",
+        uselist=False,
+    )
+    return_of_order: Mapped[Order | None] = relationship(
+        "Order", foreign_keys=[return_of_order_id], lazy="joined"
+    )
 
 
 class Order(Base):
@@ -123,7 +146,9 @@ class Order(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
-    request: Mapped[ComponentRequest] = relationship("ComponentRequest", back_populates="order")
+    request: Mapped[ComponentRequest] = relationship(
+        "ComponentRequest", back_populates="order", foreign_keys=[request_id]
+    )
     client: Mapped[User] = relationship("User", foreign_keys=[client_id], lazy="joined")
     worker: Mapped[User] = relationship("User", foreign_keys=[worker_id], lazy="joined")
     component: Mapped[Component] = relationship("Component", lazy="joined")
@@ -173,7 +198,7 @@ class QRToken(Base):
 
 
 class DispatchRecord(Base):
-    """Handover record logged when a worker scans QR and dispatches stock."""
+    """Handover record created when the client scans the worker's QR."""
 
     __tablename__ = "dispatch_records"
     __table_args__ = (CheckConstraint("dispatched_quantity > 0", name="ck_dispatch_qty_pos"),)

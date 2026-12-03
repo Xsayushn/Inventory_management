@@ -160,12 +160,19 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
   const relevantOrders = cachedOrders.filter((o) =>
     mode === "worker_dispatch"
       ? o.order_status === "APPROVED" && Boolean(o.active_qr_token)
-      : o.order_status === "DISPATCHED" && Boolean(o.active_qr_token)
+      : (o.order_status === "APPROVED" || o.order_status === "DISPATCHED") &&
+        Boolean(o.active_qr_token)
   );
 
   const handleExecute = async () => {
     if (!verifyOutcome?.result.order) return;
     const actionType = mode === "worker_dispatch" ? "DISPATCH" : "DELIVERY_CONFIRM";
+    const actionLabel =
+      actionType === "DISPATCH"
+        ? "Dispatch"
+        : verifyOutcome.result.order.request_type === "RETURN"
+          ? "Return confirmation"
+          : "Delivery confirmation";
     setSubmitting(true);
     setActionFeedback(null);
     try {
@@ -180,8 +187,8 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
         kind: "success",
         text:
           forceOfflineMode || !isOnline
-            ? `${actionType === "DISPATCH" ? "Dispatch" : "Delivery confirmation"} recorded offline into IndexedDB queue. Ready for sync.`
-            : `${actionType === "DISPATCH" ? "Dispatch" : "Delivery confirmation"} recorded successfully.`,
+            ? actionLabel + " recorded offline into IndexedDB queue. Ready for sync."
+            : actionLabel + " recorded successfully.",
       });
       setVerifyOutcome(null);
       setManualToken("");
@@ -210,12 +217,12 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
           <h3 className="text-base font-semibold text-slate-900">
             {mode === "worker_dispatch"
               ? "QR Dispatch Scanner & Verification"
-              : "QR Delivery Receipt Scanner"}
+              : "Scan Worker QR & Confirm Handover"}
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             {forceOfflineMode || !isOnline
-              ? "Offline Mode Active — verifying ES256 signatures locally via WebCrypto & IndexedDB cache."
-              : "Verifies digital signature and syncs order status to PostgreSQL."}
+              ? "Scan the worker’s QR to confirm receipt or a component return. Offline confirmations sync when online."
+              : "Scan the worker’s QR to confirm the handover and update stock."}
           </p>
         </div>
         {(forceOfflineMode || !isOnline) && (
@@ -373,6 +380,20 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
                   </span>
                 </div>
                 <div>
+                  <span className="text-slate-500">Action:</span>{" "}
+                  <span className="font-semibold text-slate-900">
+                    {verifyOutcome.result.order.request_type === "RETURN" ? "Component return" : "Component issue"}
+                  </span>
+                </div>
+                {verifyOutcome.result.order.return_of_order_number && (
+                  <div>
+                    <span className="text-slate-500">Returning against:</span>{" "}
+                    <span className="font-mono font-semibold text-slate-900">
+                      {verifyOutcome.result.order.return_of_order_number}
+                    </span>
+                  </div>
+                )}
+                <div>
                   <span className="text-slate-500">Approved Qty:</span>{" "}
                   <span className="font-semibold text-slate-900">
                     {verifyOutcome.result.order.approved_quantity}{" "}
@@ -402,7 +423,11 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
-                        {mode === "worker_dispatch" ? "Actual Dispatched Qty" : "Received Qty"}
+                        {mode === "worker_dispatch"
+                          ? "Actual Dispatched Qty"
+                          : verifyOutcome.result.order.request_type === "RETURN"
+                            ? "Returned Qty"
+                            : "Received Qty"}
                       </label>
                       <input
                         type="number"
@@ -436,7 +461,9 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
                       ? "Processing..."
                       : mode === "worker_dispatch"
                         ? "Confirm Dispatch & Deduct Stock"
-                        : "Confirm Receipt -> Mark COMPLETED"}
+                        : verifyOutcome.result.order.request_type === "RETURN"
+                          ? "Confirm Return & Add Stock"
+                          : "Confirm Receipt & Deduct Stock"}
                   </button>
                 </div>
               ) : (

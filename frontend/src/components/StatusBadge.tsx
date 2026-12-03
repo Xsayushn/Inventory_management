@@ -2,6 +2,7 @@ import React from "react";
 
 const STYLE_MAP: Record<string, string> = {
   PENDING: "bg-amber-50 text-amber-800 border-amber-200",
+  PENDING_SYNC: "bg-amber-50 text-amber-800 border-amber-200",
   APPROVED: "bg-sky-50 text-sky-800 border-sky-200",
   DISPATCHED: "bg-indigo-50 text-indigo-800 border-indigo-200",
   PARTIAL_DISPATCHED: "bg-violet-50 text-violet-800 border-violet-200",

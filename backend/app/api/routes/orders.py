@@ -195,14 +195,14 @@ def dispatch_order(
     order_id: int,
     payload: DispatchPayload,
     request: Request,
-    worker_user: User = Depends(require_roles("worker", "admin")),
+    admin_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ) -> OrderOut:
-    """Confirm handover dispatch of approved components, deducting live stock."""
+    """Retain admin-only dispatch for legacy orders; workers no longer scan to dispatch."""
     order = dispatch_order_tx(
         db,
         order_id=order_id,
-        actor=worker_user,
+        actor=admin_user,
         payload=payload,
         synced_from_offline=False,
         ip_address=get_client_ip(request),
@@ -242,7 +242,7 @@ def cancel_or_return_order(
     worker_user: User = Depends(require_roles("worker", "admin")),
     db: Session = Depends(get_db),
 ) -> OrderOut:
-    """Authorized cancellation/return restoring reserved or issued inventory."""
+    """Cancel an approved order; delivered stock returns through a linked client request."""
     order = cancel_order_tx(
         db,
         order_id=order_id,

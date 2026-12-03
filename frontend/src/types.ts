@@ -122,6 +122,9 @@ export interface OrderOut {
   order_number: string;
   request_id: number;
   request_number: string;
+  request_type: "ISSUE" | "RETURN";
+  return_of_order_id: number | null;
+  return_of_order_number: string | null;
   client_id: number;
   client_name: string;
   worker_id: number;
@@ -156,6 +159,9 @@ export interface ComponentRequestOut {
   client_name: string;
   client_department: string | null;
   component_id: number;
+  request_type: "ISSUE" | "RETURN";
+  return_of_order_id: number | null;
+  return_of_order_number: string | null;
   component_code: string;
   component_name: string;
   unit_of_measurement: string;

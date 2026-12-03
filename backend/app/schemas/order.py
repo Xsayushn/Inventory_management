@@ -12,6 +12,8 @@ class ComponentRequestCreate(BaseModel):
     """Client request creation payload."""
 
     component_id: int = Field(gt=0)
+    request_type: Literal["ISSUE", "RETURN"] = "ISSUE"
+    return_of_order_id: int | None = Field(default=None, gt=0)
     requested_quantity: int = Field(gt=0, le=1_000_000)
     purpose: str = Field(min_length=3, max_length=255)
     project_name: str | None = Field(default=None, max_length=160)
@@ -32,7 +34,7 @@ class RejectRequestPayload(BaseModel):
 
 
 class DispatchPayload(BaseModel):
-    """Worker dispatch payload recorded upon handover and QR validation."""
+    """Admin-only legacy dispatch payload for reconciliation of older orders."""
 
     dispatched_quantity: int | None = Field(default=None, gt=0)
     qr_token: str = Field(min_length=10)
@@ -125,6 +127,9 @@ class OrderOut(BaseModel):
     order_number: str
     request_id: int
     request_number: str
+    request_type: Literal["ISSUE", "RETURN"]
+    return_of_order_id: int | None = None
+    return_of_order_number: str | None = None
     client_id: int
     client_name: str
     worker_id: int
@@ -163,6 +168,9 @@ class ComponentRequestOut(BaseModel):
     client_name: str
     client_department: str | None = None
     component_id: int
+    request_type: Literal["ISSUE", "RETURN"]
+    return_of_order_id: int | None = None
+    return_of_order_number: str | None = None
     component_code: str
     component_name: str
     unit_of_measurement: str

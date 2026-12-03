@@ -194,13 +194,13 @@ export async function verifyQrOffline(params: {
       ? "DISPATCHED"
       : cached.order_status;
 
-  const canDispatch = (role === "worker" || role === "admin") && effectiveStatus === "APPROVED";
+  const canDispatch = false;
   const canConfirm =
-    (role === "client" && cached.client_id === params.currentUser.id) ||
-    role === "worker" ||
-    role === "admin"
-      ? effectiveStatus === "DISPATCHED" && !cached.delivery_confirmation && !hasPendingConfirm
-      : false;
+    role === "client" &&
+    cached.client_id === params.currentUser.id &&
+    (effectiveStatus === "APPROVED" || effectiveStatus === "DISPATCHED") &&
+    !cached.delivery_confirmation &&
+    !hasPendingConfirm;
 
   return {
     valid: true,
