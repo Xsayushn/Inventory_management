@@ -86,22 +86,36 @@ class QrSigningKeys:
     public_jwk: dict[str, Any]
 
 
-def _load_or_create_ec_keypair(key_path: Path) -> QrSigningKeys:
-    key_path.parent.mkdir(parents=True, exist_ok=True)
-    if key_path.exists():
-        pem_bytes = key_path.read_bytes()
+def _load_or_create_ec_keypair(
+    key_path: Path,
+    private_key_pem: str | None = None,
+) -> QrSigningKeys:
+    """Load a configured PEM secret or load/create a persistent on-disk keypair."""
+    if private_key_pem and private_key_pem.strip():
+        pem_bytes = private_key_pem.encode("utf-8")
         loaded = serialization.load_pem_private_key(pem_bytes, password=None)
         if not isinstance(loaded, ec.EllipticCurvePrivateKey):
-            raise TypeError(f"Expected EC private key at {key_path}")
+            raise TypeError("QR_SIGNING_PRIVATE_KEY_PEM must contain an EC private key.")
         private_key = loaded
     else:
-        private_key = ec.generate_private_key(ec.SECP256R1())
-        pem_bytes = private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-        key_path.write_bytes(pem_bytes)
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        if key_path.exists():
+            pem_bytes = key_path.read_bytes()
+            loaded = serialization.load_pem_private_key(pem_bytes, password=None)
+            if not isinstance(loaded, ec.EllipticCurvePrivateKey):
+                raise TypeError(f"Expected EC private key at {key_path}")
+            private_key = loaded
+        else:
+            private_key = ec.generate_private_key(ec.SECP256R1())
+            pem_bytes = private_key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            key_path.write_bytes(pem_bytes)
+
+        # Keep the signing secret readable only by the account running the backend.
+        key_path.chmod(0o600)
 
     public_key = private_key.public_key()
     numbers = public_key.public_numbers()
@@ -131,7 +145,15 @@ def _load_or_create_ec_keypair(key_path: Path) -> QrSigningKeys:
 def get_qr_signing_keys() -> QrSigningKeys:
     """Return cached ECDSA P-256 keys used for offline-verifiable QR tokens."""
     settings = get_settings()
-    return _load_or_create_ec_keypair(settings.resolved_qr_private_key_path)
+    private_key_pem = (
+        settings.qr_signing_private_key_pem.get_secret_value()
+        if settings.qr_signing_private_key_pem
+        else None
+    )
+    return _load_or_create_ec_keypair(
+        settings.resolved_qr_private_key_path,
+        private_key_pem=private_key_pem,
+    )
 
 
 def create_signed_qr_token(

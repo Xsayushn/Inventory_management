@@ -22,6 +22,7 @@ import type {
 
 const TOKEN_STORAGE_KEY = "indus_qr_auth_token";
 const USER_STORAGE_KEY = "indus_qr_auth_user";
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 export class ApiError extends Error {
   readonly status: number;
@@ -68,7 +69,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(`${API_BASE_URL}/api${path}`, {
     ...init,
     headers,
   });
@@ -274,7 +275,7 @@ export const ordersApi = {
     orderId: number,
     payload: {
       dispatched_quantity?: number;
-      qr_token?: string;
+      qr_token: string;
       notes?: string;
       device_id?: string;
       device_transaction_id?: string;

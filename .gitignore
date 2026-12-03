@@ -17,6 +17,9 @@ frontend/.vite/
 
 # Local secrets & runtime data
 .env
+.env.*
+!.env.example
+!.env.production.example
 backend/.keys/
 .postgres-data/
 .postgres-bin/

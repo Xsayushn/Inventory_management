@@ -547,27 +547,14 @@ def dispatch_order_tx(
             detail=f"Order {order_id} not found.",
         )
 
-    if payload.qr_token:
-        qr_row, qr_order, _ = _validate_qr_against_database(
-            db, qr_token_str=payload.qr_token, actor=actor, ip_address=ip_address
+    qr_row, qr_order, _ = _validate_qr_against_database(
+        db, qr_token_str=payload.qr_token, actor=actor, ip_address=ip_address
+    )
+    if qr_order.id != order.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Scanned QR code belongs to a different order.",
         )
-        if qr_order.id != order.id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Scanned QR code belongs to a different order.",
-            )
-    else:
-        found_qr = db.scalar(
-            select(QRToken)
-            .where(QRToken.order_id == order.id, QRToken.is_active.is_(True))
-            .order_by(QRToken.id.desc())
-        )
-        if found_qr is None or found_qr.is_revoked:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="No active QR token exists for this order.",
-            )
-        qr_row = found_qr
 
     if order.dispatch_record is not None or order.order_status != "APPROVED":
         raise HTTPException(

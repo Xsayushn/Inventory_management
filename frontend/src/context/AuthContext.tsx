@@ -9,6 +9,7 @@ import type {
   UserOut,
 } from "../types";
 import {
+  API_BASE_URL,
   authApi,
   clearAuthSession,
   getStoredToken,
@@ -185,8 +186,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user || !token || !isOnline || forceOfflineMode) {
       return;
     }
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`;
+    const wsUrl = new URL("/api/ws", API_BASE_URL || window.location.origin);
+    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+    wsUrl.searchParams.set("token", token);
     let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(wsUrl);

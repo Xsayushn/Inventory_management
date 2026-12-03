@@ -8,10 +8,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY alembic.ini .
-COPY alembic ./alembic
-COPY app ./app
-COPY scripts ./scripts
+RUN addgroup --system app && adduser --system --ingroup app --home /app app \
+    && mkdir -p /var/lib/indusqr/keys \
+    && chown -R app:app /app /var/lib/indusqr \
+    && chmod 700 /var/lib/indusqr/keys
+
+COPY --chown=app:app alembic.ini .
+COPY --chown=app:app alembic ./alembic
+COPY --chown=app:app app ./app
+COPY --chown=app:app scripts ./scripts
+
+USER app
 
 EXPOSE 8000
 

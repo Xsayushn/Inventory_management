@@ -35,7 +35,7 @@ class DispatchPayload(BaseModel):
     """Worker dispatch payload recorded upon handover and QR validation."""
 
     dispatched_quantity: int | None = Field(default=None, gt=0)
-    qr_token: str | None = None
+    qr_token: str = Field(min_length=10)
     notes: str | None = Field(default=None, max_length=500)
     device_id: str | None = Field(default=None, max_length=120)
     device_transaction_id: str | None = Field(default=None, max_length=64)
