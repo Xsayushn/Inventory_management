@@ -642,22 +642,23 @@ def commit_excel_import(
     skipped = 0
     errors: list[str] = []
 
-    eligible_rows: list[ExcelImportRowPreview] = []
+    eligible_rows: list[tuple[ExcelImportRowPreview, int]] = []
     for row in payload.rows:
         if row.action in ("DUPLICATE", "INVALID", "SKIP_EXISTS", "SKIP_NOT_FOUND"):
             skipped += 1
             continue
-        if row.incoming_stock is None or row.incoming_stock < 0:
+        incoming_stock = row.incoming_stock
+        if incoming_stock is None or incoming_stock < 0:
             errors.append(f"Row {row.row_number} ({row.component_code}): invalid stock.")
             skipped += 1
             continue
 
-        eligible_rows.append(row)
+        eligible_rows.append((row, incoming_stock))
 
     # Lock and load all referenced components and inventory balances in bounded
     # batches. This replaces the per-row component and inventory SELECTs that
     # made large workbook imports overwhelm the Render instance.
-    component_codes = list(dict.fromkeys(row.component_code for row in eligible_rows))
+    component_codes = list(dict.fromkeys(row.component_code for row, _ in eligible_rows))
     components_by_code: dict[str, Component] = {}
     for offset in range(0, len(component_codes), 500):
         code_batch = component_codes[offset : offset + 500]
@@ -686,7 +687,7 @@ def commit_excel_import(
 
     touched_components: dict[str, tuple[Component, Inventory]] = {}
 
-    for row in eligible_rows:
+    for row, incoming_stock in eligible_rows:
         min_threshold = (
             row.minimum_stock_threshold if row.minimum_stock_threshold is not None else 5
         )
@@ -719,14 +720,14 @@ def commit_excel_import(
             comp.inventory = inv
             components_by_code[row.component_code] = comp
 
-            if row.incoming_stock > 0:
+            if incoming_stock > 0:
                 _record_import_stock_movement(
                     db,
                     component=comp,
                     inventory=inv,
                     actor=admin_user,
                     transaction_type="EXCEL_IMPORT_INSERT",
-                    available_delta=row.incoming_stock,
+                    available_delta=incoming_stock,
                     reference_id=payload.filename,
                     reason=f"{payload.reason} (Row {row.row_number}: new component)",
                 )
@@ -759,11 +760,11 @@ def commit_excel_import(
                 if row.minimum_stock_threshold is not None:
                     existing.minimum_stock_threshold = row.minimum_stock_threshold
 
-            target_available = row.incoming_stock - inv.reserved_stock
+            target_available = incoming_stock - inv.reserved_stock
             if target_available < 0:
                 errors.append(
                     f"Row {row.row_number} ({row.component_code}): incoming total stock "
-                    f"({row.incoming_stock}) is below reserved stock ({inv.reserved_stock})."
+                    f"({incoming_stock}) is below reserved stock ({inv.reserved_stock})."
                 )
                 skipped += 1
                 continue

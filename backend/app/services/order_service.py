@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import jwt
 from fastapi import HTTPException, status
@@ -104,7 +104,7 @@ def order_to_out(order: Order) -> OrderOut:
         order_number=order.order_number,
         request_id=order.request_id,
         request_number=order.request.request_number,
-        request_type=order.request.request_type,
+        request_type=cast(Literal["ISSUE", "RETURN"], order.request.request_type),
         return_of_order_id=order.request.return_of_order_id,
         return_of_order_number=(
             order.request.return_of_order.order_number
@@ -150,7 +150,7 @@ def request_to_out(req: ComponentRequest) -> ComponentRequestOut:
         client_name=req.client.full_name,
         client_department=req.client.department,
         component_id=req.component_id,
-        request_type=req.request_type,
+        request_type=cast(Literal["ISSUE", "RETURN"], req.request_type),
         return_of_order_id=req.return_of_order_id,
         return_of_order_number=(
             req.return_of_order.order_number if req.return_of_order is not None else None
