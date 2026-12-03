@@ -8,9 +8,6 @@ services:
     plan: free
     region: frankfurt
     healthCheckPath: /api/health
-    dockerCommand: >-
-      sh -c "alembic upgrade head && python -m app.bootstrap &&
-      exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"
     envVars:
       - key: ENVIRONMENT
         value: production
