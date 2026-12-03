@@ -35,6 +35,8 @@ export const ClientDashboard: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
   const [requestStatusFilter, setRequestStatusFilter] = useState("ALL");
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [highlightedSuggestion, setHighlightedSuggestion] = useState(-1);
 
   // Request creation modal state
   const [requestTarget, setRequestTarget] = useState<ComponentOut | null>(null);
@@ -69,6 +71,26 @@ export const ClientDashboard: React.FC = () => {
       );
     });
   }, [cachedComponents, searchTerm, selectedCategory]);
+
+  const componentSuggestions = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    if (!query) return [];
+    return [...filteredComponents]
+      .sort((a, b) => {
+        const score = (component: ComponentOut) => {
+          const code = component.component_code.toLowerCase();
+          const name = component.name.toLowerCase();
+          const part = (component.part_number ?? "").toLowerCase();
+          if (code === query || part === query) return 0;
+          if (name === query) return 1;
+          if (code.startsWith(query) || part.startsWith(query)) return 2;
+          if (name.startsWith(query)) return 3;
+          return 4;
+        };
+        return score(a) - score(b) || a.name.localeCompare(b.name);
+      })
+      .slice(0, 6);
+  }, [filteredComponents, searchTerm]);
 
   const filteredRequests = useMemo(() => {
     return cachedRequests.filter((r) => {
@@ -168,7 +190,7 @@ export const ClientDashboard: React.FC = () => {
       const created = await requestsApi.create({
         component_id: requestTarget.id,
         requested_quantity: reqQty,
-        purpose: reqPurpose,
+        purpose: reqPurpose.trim() || "Component request",
         project_name: reqProject || undefined,
         remarks: reqRemarks || undefined,
       });
@@ -181,10 +203,26 @@ export const ClientDashboard: React.FC = () => {
       await refreshData();
       setActiveTab("requests");
     } catch (err) {
-      setReqError(err instanceof Error ? err.message : "Unable to submit request.");
+      setReqError(
+        err instanceof TypeError
+          ? "Could not reach the inventory server. Check your connection and try again."
+          : err instanceof Error
+            ? err.message
+            : "Unable to submit request."
+      );
     } finally {
       setSubmittingReq(false);
     }
+  };
+
+  const openRequestForComponent = (component: ComponentOut) => {
+    setRequestTarget(component);
+    setReqQty(1);
+    setReqPurpose("");
+    setReqProject("");
+    setReqRemarks("");
+    setReqError(null);
+    setShowSuggestions(false);
   };
 
   const handleSubmitReturn = async (e: React.FormEvent) => {
@@ -271,12 +309,107 @@ export const ClientDashboard: React.FC = () => {
             <div className="relative flex-1 min-w-[220px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={showSuggestions && searchTerm.trim().length > 0}
+                aria-controls="component-suggestions"
+                aria-activedescendant={
+                  componentSuggestions[highlightedSuggestion]
+                    ? "component-suggestion-" + componentSuggestions[highlightedSuggestion].id
+                    : undefined
+                }
                 type="text"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search components by name, IND code, part no., or machine line..."
+                onFocus={() => setShowSuggestions(searchTerm.trim().length > 0)}
+                onBlur={(e) => {
+                  if (!e.currentTarget.parentElement?.contains(e.relatedTarget as Node | null)) {
+                    setShowSuggestions(false);
+                  }
+                }}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setHighlightedSuggestion(-1);
+                  setShowSuggestions(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setShowSuggestions(false);
+                  } else if (e.key === "ArrowDown" && componentSuggestions.length > 0) {
+                    e.preventDefault();
+                    setShowSuggestions(true);
+                    setHighlightedSuggestion((index) =>
+                      index < 0 ? 0 : (index + 1) % componentSuggestions.length
+                    );
+                  } else if (e.key === "ArrowUp" && componentSuggestions.length > 0) {
+                    e.preventDefault();
+                    setShowSuggestions(true);
+                    setHighlightedSuggestion(
+                      (index) =>
+                        index < 0
+                          ? componentSuggestions.length - 1
+                          : (index - 1 + componentSuggestions.length) % componentSuggestions.length
+                    );
+                  } else if (e.key === "Enter" && showSuggestions) {
+                    const selectedSuggestion =
+                      componentSuggestions[highlightedSuggestion] ?? componentSuggestions[0];
+                    if (selectedSuggestion) {
+                      e.preventDefault();
+                      openRequestForComponent(selectedSuggestion);
+                    }
+                  }
+                }}
+                placeholder="Start typing a component name, code, or part number..."
                 className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-brand-500 outline-none"
               />
+              {showSuggestions && searchTerm.trim() && (
+                <div
+                  id="component-suggestions"
+                  role="listbox"
+                  className="absolute left-0 right-0 top-full z-30 mt-1 max-h-80 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
+                >
+                  {componentSuggestions.length > 0 ? (
+                    componentSuggestions.map((component, index) => (
+                      <button
+                        key={component.id}
+                        id={"component-suggestion-" + component.id}
+                        type="button"
+                        role="option"
+                        aria-selected={highlightedSuggestion === index}
+                        onMouseEnter={() => setHighlightedSuggestion(index)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => openRequestForComponent(component)}
+                        className={
+                          "flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left hover:bg-slate-50 " +
+                          (highlightedSuggestion === index ? "bg-slate-50" : "")
+                        }
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium text-slate-900">
+                            {component.name}
+                          </span>
+                          <span className="block truncate font-mono text-[11px] text-slate-500">
+                            {component.component_code}
+                            {component.part_number ? " · " + component.part_number : ""}
+                            {component.machine_line ? " · " + component.machine_line : ""}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-right text-[11px] text-slate-600">
+                          <span className="block font-semibold">
+                            {component.available_stock} {component.unit_of_measurement}
+                          </span>
+                          <span className="text-slate-400">available</span>
+                        </span>
+                      </button>
+                    ))
+                  ) : (
+                    <p className="px-3 py-3 text-sm text-slate-500">
+                      {cachedComponents.length === 0
+                        ? "No inventory items are loaded yet. Ask the administrator to import the stock workbook."
+                        : "No matching components found."}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
             <select
               value={selectedCategory}
@@ -308,7 +441,9 @@ export const ClientDashboard: React.FC = () => {
                 {filteredComponents.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-10 text-center text-slate-400">
-                      No matching components found in catalog.
+                      {cachedComponents.length === 0
+                        ? "No inventory items are loaded yet. Ask the administrator to import the stock workbook."
+                        : "No matching components found in catalog."}
                     </td>
                   </tr>
                 ) : (
@@ -348,11 +483,7 @@ export const ClientDashboard: React.FC = () => {
                       <td className="py-3 px-4 text-right">
                         <button
                           type="button"
-                          onClick={() => {
-                            setRequestTarget(c);
-                            setReqQty(1);
-                            setReqError(null);
-                          }}
+                          onClick={() => openRequestForComponent(c)}
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-brand-600 text-white hover:bg-brand-700"
                         >
                           <Plus className="w-3.5 h-3.5" /> Request
@@ -677,12 +808,10 @@ export const ClientDashboard: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Purpose / Machine Requirement
+                  Purpose / Machine Requirement (Optional)
                 </label>
                 <input
                   type="text"
-                  required
-                  minLength={3}
                   value={reqPurpose}
                   onChange={(e) => setReqPurpose(e.target.value)}
                   placeholder="e.g. Replace worn die on Finpress mc101"
@@ -717,12 +846,17 @@ export const ClientDashboard: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={submittingReq}
+                disabled={submittingReq || !isOnline || forceOfflineMode}
                 className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-semibold bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
                 {submittingReq ? "Submitting Request..." : "Submit Component Request"}
               </button>
+              {(!isOnline || forceOfflineMode) && (
+                <p className="text-center text-xs text-amber-700">
+                  Connect to the internet and turn off Offline Mode to submit a request.
+                </p>
+              )}
             </form>
           </div>
         </div>

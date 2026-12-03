@@ -1,20 +1,14 @@
 import React, { useState } from "react";
-import { QrCode, ShieldCheck, UserPlus, LogIn } from "lucide-react";
+import { QrCode, UserPlus, LogIn } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-
-const DEMO_ACCOUNTS = [
-  { label: "Admin", email: "admin@indus-inventory.com", pass: "Admin@1234" },
-  { label: "Worker", email: "worker@indus-inventory.com", pass: "Worker@1234" },
-  { label: "Client", email: "client@indus-inventory.com", pass: "Client@1234" },
-];
 
 export const LoginPage: React.FC = () => {
   const { loginUser, registerUser } = useAuth();
   const [mode, setMode] = useState<"login" | "register">("login");
 
   const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("client@indus-inventory.com");
-  const [password, setPassword] = useState("Client@1234");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [employeeCode, setEmployeeCode] = useState("");
   const [department, setDepartment] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -91,6 +85,12 @@ export const LoginPage: React.FC = () => {
               <UserPlus className="w-4 h-4" /> Register Client
             </button>
           </div>
+
+          <p className="text-xs text-slate-600">
+            {mode === "register"
+              ? "Registration creates a client account. Ask the administrator to create worker accounts."
+              : "Clients can register here. Workers and administrators sign in with accounts created for them."}
+          </p>
 
           {error && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
@@ -179,29 +179,6 @@ export const LoginPage: React.FC = () => {
             </button>
           </form>
 
-          {mode === "login" && (
-            <div className="border-t border-slate-200 pt-4 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                <ShieldCheck className="w-3.5 h-3.5 text-sky-600" />
-                Seeded Role Accounts (Quick Fill)
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.label}
-                    type="button"
-                    onClick={() => {
-                      setEmail(acc.email);
-                      setPassword(acc.pass);
-                    }}
-                    className="py-1.5 px-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                  >
-                    {acc.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>
