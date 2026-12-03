@@ -11,10 +11,10 @@ import openpyxl
 import pandas as pd
 from fastapi import HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload
 
 from app.core.security import utcnow
-from app.models import Component, Inventory, InventoryTransaction, User
+from app.models import Component, Inventory, InventoryTransaction, Notification, User
 from app.schemas.inventory import (
     ExcelImportConfirmRequest,
     ExcelImportConfirmResponse,
@@ -22,11 +22,8 @@ from app.schemas.inventory import (
     ExcelImportPreviewResponse,
     ExcelImportRowPreview,
 )
-from app.services.audit_service import (
-    apply_stock_movement,
-    check_and_emit_low_stock_alerts,
-    record_audit_log,
-)
+from app.services.audit_service import record_audit_log
+from app.services.realtime import realtime_manager
 
 EXCEL_FORMULA_ERRORS = {"#VALUE!", "#REF!", "#NAME?", "#N/A", "#DIV/0!", "#NUM!", "#NULL!"}
 
@@ -163,9 +160,7 @@ def _detect_and_parse_rows(
             detected_format = "indus_toolroom_ledger"
             col_header_row = rows_iter[indus_header_idx]
             sub_header_row = (
-                rows_iter[indus_header_idx + 1]
-                if indus_header_idx + 1 < len(rows_iter)
-                else ()
+                rows_iter[indus_header_idx + 1] if indus_header_idx + 1 < len(rows_iter) else ()
             )
             col_map: dict[str, int] = {}
             for c_idx, cell in enumerate(col_header_row[:16]):
@@ -448,9 +443,7 @@ def preview_excel_import(
             existing.inventory.available_stock if existing and existing.inventory else None
         )
 
-        action: Literal[
-            "INSERT", "UPDATE", "SKIP_EXISTS", "SKIP_NOT_FOUND", "DUPLICATE", "INVALID"
-        ]
+        action: Literal["INSERT", "UPDATE", "SKIP_EXISTS", "SKIP_NOT_FOUND", "DUPLICATE", "INVALID"]
         if is_duplicate:
             action = "DUPLICATE"
             duplicate_count += 1
@@ -521,6 +514,121 @@ def preview_excel_import(
     )
 
 
+def _record_import_stock_movement(
+    db: Session,
+    *,
+    component: Component,
+    inventory: Inventory,
+    actor: User,
+    transaction_type: str,
+    available_delta: int,
+    reason: str,
+    reference_id: str,
+) -> None:
+    """Update balances and stage one ledger entry without broadcasting per row."""
+    total_before = inventory.total_stock
+    available_before = inventory.available_stock
+    reserved_before = inventory.reserved_stock
+    available_after = available_before + available_delta
+    reserved_after = reserved_before
+    total_after = available_after + reserved_after
+
+    if available_after < 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Insufficient available stock for {component.component_code} ({component.name}): "
+                f"available={available_before}, requested change={available_delta}."
+            ),
+        )
+
+    inventory.available_stock = available_after
+    inventory.reserved_stock = reserved_after
+    inventory.total_stock = total_after
+    inventory.version += 1
+    inventory.last_updated_at = utcnow()
+    db.add(
+        InventoryTransaction(
+            component=component,
+            order_id=None,
+            performed_by=actor.id,
+            transaction_type=transaction_type,
+            quantity_delta=total_after - total_before,
+            available_delta=available_delta,
+            reserved_delta=0,
+            total_before=total_before,
+            total_after=total_after,
+            available_before=available_before,
+            available_after=available_after,
+            reserved_before=reserved_before,
+            reserved_after=reserved_after,
+            reason=reason,
+            reference_id=reference_id,
+        )
+    )
+
+
+def _upsert_import_low_stock_alerts(
+    db: Session,
+    touched_components: list[tuple[Component, Inventory]],
+) -> None:
+    """Upsert low-stock alerts in batches instead of querying twice per row."""
+    low_stock = [
+        (component, inventory)
+        for component, inventory in touched_components
+        if inventory.available_stock <= component.minimum_stock_threshold
+    ]
+    if not low_stock:
+        return
+
+    low_stock_by_id = {component.id: (component, inventory) for component, inventory in low_stock}
+    existing_by_key: dict[tuple[int, str], Notification] = {}
+    component_ids = list(low_stock_by_id)
+    for offset in range(0, len(component_ids), 500):
+        id_batch = component_ids[offset : offset + 500]
+        notifications = db.scalars(
+            select(Notification).where(
+                Notification.target_role.in_(("worker", "admin")),
+                Notification.notification_type == "LOW_STOCK_ALERT",
+                Notification.related_entity_type == "component",
+                Notification.related_entity_id.in_(id_batch),
+                Notification.is_read.is_(False),
+            )
+        ).all()
+        for notification in notifications:
+            if notification.related_entity_id is not None and notification.target_role is not None:
+                existing_by_key.setdefault(
+                    (notification.related_entity_id, notification.target_role), notification
+                )
+
+    for component, inventory in low_stock:
+        for role_name in ("worker", "admin"):
+            key = (component.id, role_name)
+            existing = existing_by_key.get(key)
+            if existing is not None:
+                existing.message = (
+                    f"{component.component_code} ({component.name}) is low on stock: "
+                    f"{inventory.available_stock} available "
+                    f"(threshold: {component.minimum_stock_threshold})."
+                )
+                continue
+
+            db.add(
+                Notification(
+                    target_role=role_name,
+                    notification_type="LOW_STOCK_ALERT",
+                    title=f"Low Stock Alert: {component.name}",
+                    message=(
+                        f"{component.component_code} has {inventory.available_stock} "
+                        f"{component.unit_of_measurement} available "
+                        f"(minimum threshold: {component.minimum_stock_threshold})."
+                    ),
+                    related_entity_type="component",
+                    related_entity_id=component.id,
+                )
+            )
+
+
 def commit_excel_import(
     db: Session,
     *,
@@ -534,6 +642,7 @@ def commit_excel_import(
     skipped = 0
     errors: list[str] = []
 
+    eligible_rows: list[ExcelImportRowPreview] = []
     for row in payload.rows:
         if row.action in ("DUPLICATE", "INVALID", "SKIP_EXISTS", "SKIP_NOT_FOUND"):
             skipped += 1
@@ -543,12 +652,45 @@ def commit_excel_import(
             skipped += 1
             continue
 
+        eligible_rows.append(row)
+
+    # Lock and load all referenced components and inventory balances in bounded
+    # batches. This replaces the per-row component and inventory SELECTs that
+    # made large workbook imports overwhelm the Render instance.
+    component_codes = list(dict.fromkeys(row.component_code for row in eligible_rows))
+    components_by_code: dict[str, Component] = {}
+    for offset in range(0, len(component_codes), 500):
+        code_batch = component_codes[offset : offset + 500]
+        components = db.scalars(
+            select(Component)
+            .options(noload(Component.inventory))
+            .where(Component.component_code.in_(code_batch))
+            .with_for_update(of=Component)
+        ).all()
+        components_by_code.update((component.component_code, component) for component in components)
+
+    inventories_by_component: dict[int, Inventory] = {}
+    component_ids = [component.id for component in components_by_code.values()]
+    for offset in range(0, len(component_ids), 500):
+        id_batch = component_ids[offset : offset + 500]
+        inventories = db.scalars(
+            select(Inventory).where(Inventory.component_id.in_(id_batch)).with_for_update()
+        ).all()
+        inventories_by_component.update(
+            (inventory.component_id, inventory) for inventory in inventories
+        )
+    for component in components_by_code.values():
+        inventory = inventories_by_component.get(component.id)
+        if inventory is not None:
+            component.inventory = inventory
+
+    touched_components: dict[str, tuple[Component, Inventory]] = {}
+
+    for row in eligible_rows:
         min_threshold = (
             row.minimum_stock_threshold if row.minimum_stock_threshold is not None else 5
         )
-        existing = db.scalar(
-            select(Component).where(Component.component_code == row.component_code)
-        )
+        existing = components_by_code.get(row.component_code)
 
         if row.action == "INSERT" and existing is None:
             comp = Component(
@@ -568,51 +710,42 @@ def commit_excel_import(
                 created_by=admin_user.id,
             )
             db.add(comp)
-            db.flush()
-
             inv = Inventory(
-                component_id=comp.id,
+                component=comp,
                 total_stock=0,
                 available_stock=0,
                 reserved_stock=0,
             )
-            db.add(inv)
-            db.flush()
+            comp.inventory = inv
+            components_by_code[row.component_code] = comp
 
             if row.incoming_stock > 0:
-                apply_stock_movement(
+                _record_import_stock_movement(
                     db,
                     component=comp,
                     inventory=inv,
                     actor=admin_user,
                     transaction_type="EXCEL_IMPORT_INSERT",
                     available_delta=row.incoming_stock,
-                    reserved_delta=0,
                     reference_id=payload.filename,
                     reason=f"{payload.reason} (Row {row.row_number}: new component)",
                 )
-            check_and_emit_low_stock_alerts(db, component=comp, inventory=inv)
+            touched_components[row.component_code] = (comp, inv)
             inserted += 1
         elif row.action in ("UPDATE", "INSERT") and existing is not None:
             if payload.import_mode == "insert_new_only":
                 skipped += 1
                 continue
-            locked_inv = db.scalar(
-                select(Inventory)
-                .where(Inventory.component_id == existing.id)
-                .with_for_update(of=Inventory)
-            )
-            if locked_inv is None:
+
+            inv = existing.inventory
+            if inv is None:
                 inv = Inventory(
-                    component_id=existing.id,
+                    component=existing,
                     total_stock=0,
                     available_stock=0,
                     reserved_stock=0,
                 )
-                db.add(inv)
-                db.flush()
-            else:
-                inv = locked_inv
+                existing.inventory = inv
 
             if payload.import_mode == "upsert_merge":
                 existing.name = row.name or existing.name
@@ -637,21 +770,25 @@ def commit_excel_import(
 
             available_delta = target_available - inv.available_stock
             if available_delta != 0:
-                apply_stock_movement(
+                _record_import_stock_movement(
                     db,
                     component=existing,
                     inventory=inv,
                     actor=admin_user,
                     transaction_type="EXCEL_IMPORT_UPDATE",
                     available_delta=available_delta,
-                    reserved_delta=0,
                     reference_id=payload.filename,
                     reason=f"{payload.reason} (Row {row.row_number}: stock update)",
                 )
-            check_and_emit_low_stock_alerts(db, component=existing, inventory=inv)
+            touched_components[row.component_code] = (existing, inv)
             updated += 1
         else:
             skipped += 1
+
+    # One ORM flush assigns IDs and writes the staged components, balances, and
+    # ledger entries before low-stock alerts are reconciled in a few batched queries.
+    db.flush()
+    _upsert_import_low_stock_alerts(db, list(touched_components.values()))
 
     record_audit_log(
         db,
@@ -669,6 +806,17 @@ def commit_excel_import(
         ip_address=ip_address,
     )
     db.commit()
+    realtime_manager.publish_from_sync(
+        event_type="INVENTORY_IMPORT_COMPLETED",
+        title="Inventory Import Completed",
+        message=f"Imported {inserted} new and updated {updated} inventory components.",
+        entity_type="inventory",
+        data={
+            "inserted_count": inserted,
+            "updated_count": updated,
+            "skipped_count": skipped,
+        },
+    )
     return ExcelImportConfirmResponse(
         inserted_count=inserted,
         updated_count=updated,
