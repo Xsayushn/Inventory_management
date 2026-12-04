@@ -188,10 +188,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const wsUrl = new URL("/api/ws", API_BASE_URL || window.location.origin);
     wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-    wsUrl.searchParams.set("token", token);
     let ws: WebSocket | null = null;
     try {
-      ws = new WebSocket(wsUrl);
+      ws = new WebSocket(wsUrl, ["bearer", token]);
       ws.onmessage = () => {
         void refreshData();
       };

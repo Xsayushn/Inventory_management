@@ -235,9 +235,16 @@ def mark_all_notifications_read(
 @router.websocket("/ws")
 async def websocket_events_endpoint(
     websocket: WebSocket,
-    token: str = Query(default=""),
 ) -> None:
-    """Authenticated WebSocket channel pushing live stock, request, and delivery events."""
+    """Authenticate from WebSocket subprotocols to keep JWTs out of access-log URLs."""
+    protocols = [
+        value.strip()
+        for value in websocket.headers.get("sec-websocket-protocol", "").split(",")
+    ]
+    if len(protocols) < 2 or protocols[0] != "bearer":
+        await websocket.close(code=1008)
+        return
+    token = protocols[1]
     if not token:
         await websocket.close(code=1008)
         return
@@ -256,7 +263,9 @@ async def websocket_events_endpoint(
             return
         user_role = user.role.name
 
-    await realtime_manager.connect(websocket, user_id=user_id, role=user_role)
+    await realtime_manager.connect(
+        websocket, user_id=user_id, role=user_role, subprotocol="bearer"
+    )
     try:
         while True:
             # Keep connection alive; ignore client heartbeat pings

@@ -22,9 +22,15 @@ class RealtimeConnectionManager:
         """Capture main asyncio loop so sync FastAPI handlers can push broadcasts."""
         self._loop = loop
 
-    async def connect(self, websocket: WebSocket, user_id: int, role: str) -> None:
+    async def connect(
+        self,
+        websocket: WebSocket,
+        user_id: int,
+        role: str,
+        subprotocol: str | None = None,
+    ) -> None:
         """Accept a WebSocket connection and register user metadata."""
-        await websocket.accept()
+        await websocket.accept(subprotocol=subprotocol)
         self._loop = asyncio.get_running_loop()
         self._connections[websocket] = {"user_id": user_id, "role": role}
 
