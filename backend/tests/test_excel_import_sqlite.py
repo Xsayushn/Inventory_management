@@ -3,6 +3,7 @@
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
+from app.api.routes.components import component_to_out
 from app.core.database import Base
 from app.models import Component, InventoryTransaction, Notification, Role, User
 from app.schemas.inventory import ExcelImportConfirmRequest, ExcelImportRowPreview
@@ -62,5 +63,9 @@ def test_excel_import_creates_inventory_and_stock_ledger() -> None:
             notifications = db.scalars(select(Notification)).all()
             assert len(notifications) == 2
             assert all(len(notification.title) <= 160 for notification in notifications)
+
+            component.name = "f"
+            db.commit()
+            assert component_to_out(component).name == component.component_code
     finally:
         engine.dispose()

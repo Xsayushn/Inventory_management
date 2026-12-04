@@ -34,6 +34,7 @@ def component_to_out(comp: Component) -> ComponentOut:
     available_stock = inv.available_stock if inv is not None else 0
     reserved_stock = inv.reserved_stock if inv is not None else 0
     last_updated = inv.last_updated_at if inv is not None else comp.updated_at
+    display_name = comp.name if len(comp.name.strip()) >= 2 else comp.component_code
 
     return ComponentOut(
         id=comp.id,
@@ -41,7 +42,7 @@ def component_to_out(comp: Component) -> ComponentOut:
         part_number=comp.part_number,
         sap_part_code=comp.sap_part_code,
         new_part_code=comp.new_part_code,
-        name=comp.name,
+        name=display_name,
         category=comp.category,
         machine_line=comp.machine_line,
         description=comp.description,
