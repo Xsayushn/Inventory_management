@@ -617,7 +617,7 @@ def _upsert_import_low_stock_alerts(
                 Notification(
                     target_role=role_name,
                     notification_type="LOW_STOCK_ALERT",
-                    title=f"Low Stock Alert: {component.name}",
+                    title=f"Low Stock Alert: {component.name}"[:160],
                     message=(
                         f"{component.component_code} has {inventory.available_stock} "
                         f"{component.unit_of_measurement} available "

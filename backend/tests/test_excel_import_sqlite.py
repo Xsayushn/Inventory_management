@@ -4,7 +4,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.core.database import Base
-from app.models import Component, InventoryTransaction, Role, User
+from app.models import Component, InventoryTransaction, Notification, Role, User
 from app.schemas.inventory import ExcelImportConfirmRequest, ExcelImportRowPreview
 from app.services.excel_service import commit_excel_import
 
@@ -39,10 +39,10 @@ def test_excel_import_creates_inventory_and_stock_ledger() -> None:
                             row_number=2,
                             sheet_name="Sheet1",
                             component_code="TEST-001",
-                            name="Test component",
+                            name="Test component " + ("x" * 200),
                             category="General",
-                            incoming_stock=8,
-                            minimum_stock_threshold=2,
+                            incoming_stock=1,
+                            minimum_stock_threshold=5,
                             action="INSERT",
                         )
                     ],
@@ -55,9 +55,12 @@ def test_excel_import_creates_inventory_and_stock_ledger() -> None:
 
             assert response.inserted_count == 1
             assert component is not None and component.inventory is not None
-            assert component.inventory.available_stock == 8
+            assert component.inventory.available_stock == 1
             assert component.inventory.version == 2
             assert len(transactions) == 1
-            assert transactions[0].quantity_delta == 8
+            assert transactions[0].quantity_delta == 1
+            notifications = db.scalars(select(Notification)).all()
+            assert len(notifications) == 2
+            assert all(len(notification.title) <= 160 for notification in notifications)
     finally:
         engine.dispose()
