@@ -330,6 +330,7 @@ export const excelApi = {
     filename: string;
     import_mode: ExcelImportMode;
     reason: string;
+    notify_clients?: boolean;
     rows: ExcelImportRowPreview[];
   }) =>
     apiRequest<ExcelImportConfirmResponse>("/excel/import/confirm", {

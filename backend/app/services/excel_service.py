@@ -807,17 +807,18 @@ def commit_excel_import(
         ip_address=ip_address,
     )
     db.commit()
-    realtime_manager.publish_from_sync(
-        event_type="INVENTORY_IMPORT_COMPLETED",
-        title="Inventory Import Completed",
-        message=f"Imported {inserted} new and updated {updated} inventory components.",
-        entity_type="inventory",
-        data={
-            "inserted_count": inserted,
-            "updated_count": updated,
-            "skipped_count": skipped,
-        },
-    )
+    if payload.notify_clients:
+        realtime_manager.publish_from_sync(
+            event_type="INVENTORY_IMPORT_COMPLETED",
+            title="Inventory Import Completed",
+            message=f"Imported {inserted} new and updated {updated} inventory components.",
+            entity_type="inventory",
+            data={
+                "inserted_count": inserted,
+                "updated_count": updated,
+                "skipped_count": skipped,
+            },
+        )
     return ExcelImportConfirmResponse(
         inserted_count=inserted,
         updated_count=updated,

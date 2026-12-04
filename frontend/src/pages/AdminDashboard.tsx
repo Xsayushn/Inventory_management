@@ -45,6 +45,8 @@ import type {
   UserRole,
 } from "../types";
 
+const EXCEL_IMPORT_CHUNK_SIZE = 250;
+
 export const AdminDashboard: React.FC = () => {
   const { user, isOnline, forceOfflineMode, cachedComponents, dataRevision, refreshData } =
     useAuth();
@@ -319,6 +321,7 @@ export const AdminDashboard: React.FC = () => {
   const handleExcelPreview = async () => {
     if (!excelFile) return;
     setExcelBusy(true);
+    setBanner(null);
     try {
       const prev = await excelApi.previewImport(excelFile, importMode);
       setExcelPreview(prev);
@@ -341,28 +344,49 @@ export const AdminDashboard: React.FC = () => {
   const handleExcelConfirm = async () => {
     if (!excelPreview) return;
     setExcelBusy(true);
+    const rows = excelPreview.rows;
+    let processedRows = 0;
+    let insertedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
     try {
-      const res = await excelApi.confirmImport({
-        filename: excelPreview.filename,
-        import_mode: excelPreview.import_mode,
-        reason: excelCommitReason,
-        rows: excelPreview.rows,
-      });
+      for (let start = 0; start < rows.length; start += EXCEL_IMPORT_CHUNK_SIZE) {
+        const rowChunk = rows.slice(start, start + EXCEL_IMPORT_CHUNK_SIZE);
+        const batchNumber = Math.floor(start / EXCEL_IMPORT_CHUNK_SIZE) + 1;
+        const isFinalBatch = start + rowChunk.length >= rows.length;
+        const res = await excelApi.confirmImport({
+          filename: excelPreview.filename,
+          import_mode: excelPreview.import_mode,
+          reason: excelCommitReason,
+          notify_clients: isFinalBatch || batchNumber % 4 === 0,
+          rows: rowChunk,
+        });
+        insertedCount += res.inserted_count;
+        updatedCount += res.updated_count;
+        skippedCount += res.skipped_count;
+        processedRows += rowChunk.length;
+        setBanner({
+          kind: "success",
+          text: `Importing workbook: ${processedRows} of ${rows.length} rows processed. Keep this page open.`,
+        });
+      }
+
       setBanner({
         kind: "success",
-        text: `Excel import committed: ${res.inserted_count} inserted, ${res.updated_count} updated, ${res.skipped_count} skipped.`,
+        text: `Excel import committed: ${insertedCount} inserted, ${updatedCount} updated, ${skippedCount} skipped.`,
       });
       setExcelPreview(null);
       setExcelFile(null);
-      await refreshData();
+      void refreshData().catch(() => undefined);
     } catch (err) {
+      setExcelPreview(null);
       setBanner({
         kind: "error",
         text:
           err instanceof TypeError
-            ? "The inventory API disconnected while applying this import. Check Render and preview the workbook again before retrying."
+            ? `The import connection stopped after ${processedRows} of ${rows.length} rows were confirmed. The current batch may also have committed. Preview the workbook again before retrying; completed batches can be reconciled safely.`
             : err instanceof Error
-              ? err.message
+              ? `The import stopped after ${processedRows} of ${rows.length} rows were confirmed. Preview the workbook again before retrying. ${err.message}`
               : "Excel commit failed.",
       });
     } finally {
@@ -751,7 +775,12 @@ export const AdminDashboard: React.FC = () => {
                   </label>
                   <select
                     value={importMode}
-                    onChange={(e) => setImportMode(e.target.value as ExcelImportMode)}
+                    disabled={excelBusy}
+                    onChange={(e) => {
+                      setImportMode(e.target.value as ExcelImportMode);
+                      setExcelPreview(null);
+                      setBanner(null);
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
                     <option value="upsert_merge">Upsert &amp; Update Stock</option>
@@ -766,9 +795,11 @@ export const AdminDashboard: React.FC = () => {
                   <input
                     type="file"
                     accept=".xlsx,.xlsm,.xls"
+                    disabled={excelBusy}
                     onChange={(e) => {
                       setExcelFile(e.target.files?.[0] ?? null);
                       setExcelPreview(null);
+                      setBanner(null);
                     }}
                     className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700"
                   />
@@ -781,7 +812,11 @@ export const AdminDashboard: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-40"
               >
                 <Upload className="w-4 h-4" />
-                {excelBusy ? "Validating Workbook..." : "Validate & Preview Changes"}
+                {excelBusy
+                  ? excelPreview
+                    ? "Applying Import..."
+                    : "Validating Workbook..."
+                  : "Validate & Preview Changes"}
               </button>
             </div>
           </div>
@@ -821,7 +856,7 @@ export const AdminDashboard: React.FC = () => {
                     onClick={() => void handleExcelConfirm()}
                     className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
                   >
-                    Confirm &amp; Apply Valid Rows
+                    {excelBusy ? "Applying Batches..." : "Confirm &amp; Apply Valid Rows"}
                   </button>
                 </div>
               </div>

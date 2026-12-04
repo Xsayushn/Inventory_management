@@ -153,6 +153,7 @@ class ExcelImportConfirmRequest(BaseModel):
     filename: str
     import_mode: ExcelImportMode
     reason: str = Field(default="Excel inventory import", min_length=3, max_length=500)
+    notify_clients: bool = True
     rows: list[ExcelImportRowPreview]
 
 
