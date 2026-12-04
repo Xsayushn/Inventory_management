@@ -716,7 +716,9 @@ def commit_excel_import(
                 total_stock=0,
                 available_stock=0,
                 reserved_stock=0,
+                version=1,
             )
+            db.add(inv)
             comp.inventory = inv
             components_by_code[row.component_code] = comp
 
@@ -745,7 +747,9 @@ def commit_excel_import(
                     total_stock=0,
                     available_stock=0,
                     reserved_stock=0,
+                    version=1,
                 )
+                db.add(inv)
                 existing.inventory = inv
 
             if payload.import_mode == "upsert_merge":
