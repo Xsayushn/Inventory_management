@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import {
   API_BASE_URL,
+  AUTH_SESSION_EXPIRED_EVENT,
   authApi,
   clearAuthSession,
   getStoredToken,
@@ -139,6 +140,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
+  }, []);
+
+  // A 401 from an authenticated API call means the saved bearer token cannot
+  // be used anymore (for example, after it expires or the server secret changes).
+  // Return to login while keeping IndexedDB data and any queued offline actions.
+  useEffect(() => {
+    const onAuthSessionExpired = () => {
+      clearAuthSession();
+      setUser(null);
+      setNotifications([]);
+    };
+    window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, onAuthSessionExpired);
+    return () => window.removeEventListener(AUTH_SESSION_EXPIRED_EVENT, onAuthSessionExpired);
   }, []);
 
   // Bootstrap authenticated user session + local IndexedDB snapshot

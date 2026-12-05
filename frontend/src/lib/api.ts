@@ -22,6 +22,7 @@ import type {
 
 const TOKEN_STORAGE_KEY = "indus_qr_auth_token";
 const USER_STORAGE_KEY = "indus_qr_auth_user";
+export const AUTH_SESSION_EXPIRED_EVENT = "indusqr:auth-session-expired";
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 export class ApiError extends Error {
@@ -87,6 +88,14 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
       }
     } catch {
       // Ignore parse failures on non-JSON error responses
+    }
+    if (
+      response.status === 401 &&
+      path !== "/auth/login" &&
+      path !== "/auth/register" &&
+      getStoredToken()
+    ) {
+      window.dispatchEvent(new Event(AUTH_SESSION_EXPIRED_EVENT));
     }
     throw new ApiError(response.status, detail);
   }
