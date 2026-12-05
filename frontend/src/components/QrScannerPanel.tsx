@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import type { OrderOut, QRVerifyResponse, UserOut } from "../types";
+import { ApiError } from "../lib/api";
 import { verifyQrSmart } from "../lib/syncEngine";
 import { StatusBadge } from "./StatusBadge";
 
@@ -97,11 +98,17 @@ export const QrScannerPanel: React.FC<QrScannerPanelProps> = ({
         setQuantity(defaultQty);
       }
     } catch (err) {
+      const reason =
+        err instanceof ApiError && err.status === 401
+          ? "Your sign-in session is invalid or expired. Sign out, sign in again, then scan the QR. The QR code was read successfully."
+          : err instanceof Error
+            ? err.message
+            : "Verification error.";
       setVerifyOutcome({
         verifiedOffline: forceOfflineMode || !isOnline,
         result: {
           valid: false,
-          reason: err instanceof Error ? err.message : "Verification error.",
+          reason,
           order: null,
           can_dispatch: false,
           can_confirm_delivery: false,
